@@ -1,0 +1,572 @@
+metadata:
+  name: "Mini-CSPM Baseline Ruleset"
+  version: "1.0.0"
+  course: "An ninh mang (123038) - De tai 27"
+  target_platform: "AWS (Terraform IaC + LocalStack Community Edition)"
+  total_rules: 18
+  domains:
+    - IAM
+    - Storage
+    - Network
+    - Logging
+
+scoring:
+  max_score: 100
+  min_score: 0
+  severity_weights:
+    Critical: 10
+    High: 5
+    Medium: 3
+    Low: 1
+  multi_resource_penalty:
+    additional_resource_factor: 0.25
+    max_rule_multiplier: 1.5
+    formula: "P_i = w_i * min(1 + 0.25 * (k_i - 1), 1.5) for k_i >= 1; else 0"
+  posture_score_formula: "round(max(0, 100 - sum(P_i)), 2)"
+  grades:
+    - grade: "A"
+      min_score: 90
+      label: "An toan (Hardened)"
+    - grade: "B"
+      min_score: 75
+      label: "Tot (Can ra soat nho)"
+    - grade: "C"
+      min_score: 50
+      label: "Trung binh (Co rui ro dang ke)"
+    - grade: "D"
+      min_score: 25
+      label: "Kem (Nhieu cau hinh sai nghiem trong)"
+    - grade: "F"
+      min_score: 0
+      label: "Nguy hiem (Phoi nhiem nghiem trong)"
+
+rules:
+  # =========================================================================
+  # DOMAIN 1: IAM (5 rules: IAM-01 .. IAM-05)
+  # =========================================================================
+  - id: "IAM-01"
+    domain: "IAM"
+    title: "IAM policy grants full administrative wildcard privileges (*/*)"
+    severity: "Critical"
+    resource_type:
+      - "aws_iam_policy"
+      - "aws_iam_role_policy"
+      - "aws_iam_user_policy"
+    description: >
+      Phat hien chinh sach IAM cho phep Effect='Allow' voi ca Action='*' va Resource='*'
+      (toan quyen quan tri khong gioi han), vi pham nghiem trong nguyen tac dac quyen toi thieu.
+    check_logic: >
+      Parse JSON trong thuoc tinh 'policy'. Rule FAIL neu ton tai bat ky statement nao co
+      Effect == 'Allow', danh sach Action chua '*' (hoac '*:*'), va danh sach Resource chua '*'.
+    remediation: >
+      Thu hoi quyen wildcard '*/*'. Chi cap dung tap hanh dong (vi du: s3:GetObject, s3:PutObject)
+      va chi dinh cu the ARN cua tai nguyen can truy cap theo nguyen tac Least Privilege.
+    reference:
+      course: "Chuong 6.1 (Slide 10, 14-15): Dac quyen toi thieu & Mat phang quan tri IAM"
+      benchmark: "CIS AWS Foundations Benchmark v3.0 - 1.16"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "iam.list_policies(Scope='Local')"
+        - "iam.get_policy_version"
+        - "iam.list_user_policies / iam.get_user_policy"
+        - "iam.list_role_policies / iam.get_role_policy"
+      notes: "Ho tro day du tren LocalStack Community Free (ca luu tru lan truy van policy document)."
+
+  - id: "IAM-02"
+    domain: "IAM"
+    title: "IAM policies attached directly to IAM users instead of groups or roles"
+    severity: "Medium"
+    resource_type:
+      - "aws_iam_user_policy"
+      - "aws_iam_user_policy_attachment"
+    description: >
+      Phat hien quyen IAM duoc gan truc tiep cho tung IAM User (inline hoac managed policy)
+      thay vi quan ly tap trung thong qua IAM Group hoac IAM Role, gay kho khan cho kiem toan
+      va de tich luy dac quyen du thua theo thoi gian.
+    check_logic: >
+      Rule FAIL neu trong cau hinh ton tai tai nguyen 'aws_iam_user_policy' hoac
+      'aws_iam_user_policy_attachment' gan truc tiep vao IAM User.
+    remediation: >
+      Tao IAM Group theo vai tro cong viec (vi du: developers, auditors), gan policy cho Group
+      va dua IAM User vao Group bang 'aws_iam_user_group_membership' hoac su dung IAM Role.
+    reference:
+      course: "Chuong 6.1 (Slide 14-15): Quan tri danh tinh & han che tich luy dac quyen"
+      benchmark: "CIS AWS Foundations Benchmark v3.0 - 1.15"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "iam.list_users"
+        - "iam.list_attached_user_policies"
+        - "iam.list_user_policies"
+      notes: "Ho tro day du tren LocalStack Community Free."
+
+  - id: "IAM-03"
+    domain: "IAM"
+    title: "IAM Role trust policy allows wildcard Principal (*) without restrictions"
+    severity: "High"
+    resource_type:
+      - "aws_iam_role"
+    description: >
+      Phat hien Trust Policy (assume_role_policy) cua IAM Role cho phep bat ky chu the nao
+      (Principal: '*' hoac AWS: '*') gia mao vai tro (AssumeRole) ma khong co dieu kien rang buoc.
+    check_logic: >
+      Parse JSON trong 'assume_role_policy' cua 'aws_iam_role'. Rule FAIL neu ton tai statement
+      co Effect == 'Allow' va Principal la '*' hoac {'AWS': '*'} ma khong co khoi Condition rang buoc
+      arn/account tin cay.
+    remediation: >
+      Gioi han Principal chi gom service cu the (vi du: ec2.amazonaws.com) hoac ARN tai khoan
+      noi bo tin cay; bo sung Condition (aws:PrincipalArn, sts:ExternalId) khi can uy quyen.
+    reference:
+      course: "Chuong 6.1 (Slide 10, 14): Ranh gioi tin cay & chong chiem doat danh tinh"
+      benchmark: "CIS AWS Foundations Benchmark v3.0 - 1.16 / NIST SP 800-210"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "iam.list_roles"
+      notes: "Ho tro day du tren LocalStack Community Free; list_roles tra ve AssumeRolePolicyDocument."
+
+  - id: "IAM-04"
+    domain: "IAM"
+    title: "IAM account password policy is missing or does not meet complexity baseline"
+    severity: "Medium"
+    resource_type:
+      - "aws_iam_account_password_policy"
+    description: >
+      Kiem tra tai khoan IAM da thiet lap chinh sach mat khau manh nham giam nguy co do mat khau
+      va chiem doat tai khoan quan tri hay chua.
+    check_logic: >
+      Rule FAIL neu khong ton tai tai nguyen 'aws_iam_account_password_policy', hoac bat ky tieu chi
+      nao sau day khong dat: minimum_password_length >= 14, require_uppercase_characters == true,
+      require_lowercase_characters == true, require_numbers == true, require_symbols == true,
+      password_reuse_prevention >= 5, va max_password_age trong khoang 1..90 ngay.
+    remediation: >
+      Khai bao 'aws_iam_account_password_policy' voi do dai toi thieu >= 14 ky tu, bat buoc chu hoa,
+      chu thuong, so, ky tu dac biet, ngan tai su dung >= 5 mat khau gan nhat va het han <= 90 ngay.
+    reference:
+      course: "Chuong 6.1 (Slide 10, 15): Xac thuc manh & bao ve tai khoan quan tri"
+      benchmark: "CIS AWS Foundations Benchmark v3.0 - 1.8, 1.9"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "iam.get_account_password_policy"
+      notes: "Ho tro day du tren LocalStack Community Free (tra ve NoSuchEntity neu chua cau hinh)."
+
+  - id: "IAM-05"
+    domain: "IAM"
+    title: "Hardcoded access keys in IaC or long-lived static IAM user access keys"
+    severity: "Critical"
+    resource_type:
+      - "terraform_iac_source"
+      - "aws_iam_access_key"
+    description: >
+      Phat hien khoa truy cap API (Access Key / Secret Key) bi nhung cung trong ma nguon IaC
+      (variables, tags, user_data, local values) hoac tao khoa tinh lau dai cho IAM User thay vi
+      su dung thong tin xac thuc tam thoi (IAM Role / STS). Trong lab chi dung chuoi gia dinh
+      ro rang nhu 'FAKE_DEMO_AKIA...'.
+    check_logic: >
+      (1) Static IaC: Quet noi dung file .tf va Terraform plan JSON bang bieu thuc chinh quy cho
+      mau khoa ('FAKE_DEMO_AKIA[A-Z0-9]{12,}', 'AKIA[0-9A-Z]{16}', hoac key nhay cam nhu
+      'aws_secret_access_key'/'secret_key' gan chuoi hang) trong cac block tai nguyen/bien
+      (bo qua provider endpoint mock test/test). Dong thoi danh dau FAIL neu khai bao tai nguyen
+      'aws_iam_access_key' tinh cho ung dung/nguoi dung.
+      (2) Live Drift: Kiem tra ton tai Active Access Key tinh qua 'iam.list_access_keys'.
+    remediation: >
+      Xoa ngay moi khoa bi hardcode khoi ma nguon IaC va thu hoi khoa; thay the bang IAM Role
+      cap temporary credentials (STS) hoac he thong quan ly bi mat (Secrets Manager / Vault).
+    reference:
+      course: "Chuong 6.1 (Slide 14, 17): Khong hardcode khoa API, dung temporary credentials"
+      benchmark: "CIS AWS Foundations Benchmark v3.0 - 1.12, 1.14"
+    localstack_support:
+      static_iac: true
+      live_drift: "partial"
+      boto3_apis:
+        - "iam.list_users"
+        - "iam.list_access_keys"
+      notes: >
+        Phat hien chuoi hardcoded trong ma nguon chi thuc hien duoc o muc Static IaC (vi Cloud API
+        khong luu ma nguon .tf). O muc Live Drift tren LocalStack Free, cong cu bo sung kiem tra
+        'iam.list_access_keys' de phat hien khoa tinh (Active Access Key) duoc tao ngoai baseline.
+
+  # =========================================================================
+  # DOMAIN 2: STORAGE / S3 (5 rules: STG-01 .. STG-05)
+  # =========================================================================
+  - id: "STG-01"
+    domain: "Storage"
+    title: "S3 bucket does not enable full Public Access Block settings"
+    severity: "Critical"
+    resource_type:
+      - "aws_s3_bucket"
+      - "aws_s3_bucket_public_access_block"
+    description: >
+      Phat hien S3 bucket khong co cau hinh Public Access Block hoac thieu bat ky co nao trong 4 co
+      bao ve chong cong khai nham du lieu.
+    check_logic: >
+      Voi moi 'aws_s3_bucket', rule FAIL neu khong co 'aws_s3_bucket_public_access_block' lien ket
+      hoac bat ky thuoc tinh nao trong 4 co (block_public_acls, block_public_policy,
+      ignore_public_acls, restrict_public_buckets) khac true.
+    remediation: >
+      Gan 'aws_s3_bucket_public_access_block' cho moi S3 bucket va bat ca 4 co
+      block_public_acls, block_public_policy, ignore_public_acls, restrict_public_buckets = true.
+    reference:
+      course: "Chuong 6.1 (Slide 14, 67): Ngan chan lo lot du lieu do bucket cong khai nham"
+      benchmark: "CIS AWS Foundations Benchmark v3.0 - 2.1.4"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "s3.list_buckets"
+        - "s3.get_public_access_block"
+      notes: "Ho tro day du tren LocalStack Community Free."
+
+  - id: "STG-02"
+    domain: "Storage"
+    title: "S3 bucket exposes public ACL or wildcard Principal (*) bucket policy"
+    severity: "Critical"
+    resource_type:
+      - "aws_s3_bucket_acl"
+      - "aws_s3_bucket_policy"
+    description: >
+      Phat hien S3 bucket duoc gan ACL cong khai (public-read, public-read-write, authenticated-read)
+      hoac Bucket Policy cho phep truy cap an danh (Effect='Allow' voi Principal='*').
+    check_logic: >
+      Rule FAIL neu 'aws_s3_bucket_acl' co acl thuoc {'public-read', 'public-read-write',
+      'authenticated-read'} (hoac grant toi AllUsers/AuthenticatedUsers), HOAC 'aws_s3_bucket_policy'
+      chua statement Effect == 'Allow' voi Principal == '*' / {'AWS': '*'} khong co Condition han che.
+    remediation: >
+      Chuyen ACL ve 'private' (hoac tat ACL bang BucketOwnerEnforced), loai bo statement
+      Allow Principal='*' khoi Bucket Policy; chi cap quyen cho ARN dinh danh cu the hoac dung
+      Pre-signed URL co thoi han.
+    reference:
+      course: "Chuong 6.1 (Slide 14, 67, 70): Kiem tra ACL Private va Policy khong chua Principal '*'"
+      benchmark: "CIS AWS Foundations Benchmark v3.0 - 2.1.4"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "s3.get_bucket_acl"
+        - "s3.get_bucket_policy"
+      notes: "Ho tro day du tren LocalStack Community Free."
+
+  - id: "STG-03"
+    domain: "Storage"
+    title: "S3 bucket does not configure default Server-Side Encryption (SSE)"
+    severity: "High"
+    resource_type:
+      - "aws_s3_bucket"
+      - "aws_s3_bucket_server_side_encryption_configuration"
+    description: >
+      Phat hien S3 bucket chua khai bao ma hoa mac dinh o trang thai luu tru (data-at-rest)
+      bang SSE-S3 (AES256) hoac SSE-KMS (aws:kms).
+    check_logic: >
+      Voi moi 'aws_s3_bucket', rule FAIL neu khong co 'aws_s3_bucket_server_side_encryption_configuration'
+      lien ket voi apply_server_side_encryption_by_default.sse_algorithm thuoc {'AES256', 'aws:kms'}.
+    remediation: >
+      Cau hinh 'aws_s3_bucket_server_side_encryption_configuration' cho moi bucket voi thuat toan
+      'aws:kms' (khuyen nghi ket hop KMS key xoay vong) hoac toi thieu 'AES256'.
+    reference:
+      course: "Chuong 6.1 (Slide 16, 67): Ma hoa du lieu luu tru (data-at-rest)"
+      benchmark: "AWS Security Hub S3.4 / CIS AWS Foundations Benchmark"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "s3.get_bucket_encryption"
+      notes: "Ho tro day du tren LocalStack Community Free (tra ve loi ServerSideEncryptionConfigurationNotFoundError neu chua bat)."
+
+  - id: "STG-04"
+    domain: "Storage"
+    title: "S3 bucket versioning is not enabled for data integrity and recovery"
+    severity: "Low"
+    resource_type:
+      - "aws_s3_bucket"
+      - "aws_s3_bucket_versioning"
+    description: >
+      Phat hien S3 bucket chua bat Versioning, lam tang nguy co mat vinh vien du lieu khi bi
+      ghi de hoac xoa nham/pha hoai.
+    check_logic: >
+      Voi moi 'aws_s3_bucket', rule FAIL neu khong co 'aws_s3_bucket_versioning' lien ket voi
+      versioning_configuration.status == 'Enabled'.
+    remediation: >
+      Khai bao 'aws_s3_bucket_versioning' voi status = 'Enabled' cho tat ca S3 bucket chua du lieu
+      va bucket luu tru nhat ky.
+    reference:
+      course: "Chuong 6.1 (Slide 20): Thiet ke san sang va kha nang khoi phuc thuc chat"
+      benchmark: "CIS AWS Foundations Benchmark v3.0 - 2.1.3 / AWS Security Hub S3.14"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "s3.get_bucket_versioning"
+      notes: "Ho tro day du tren LocalStack Community Free."
+
+  - id: "STG-05"
+    domain: "Storage"
+    title: "S3 bucket policy does not enforce HTTPS/TLS in transit (aws:SecureTransport)"
+    severity: "High"
+    resource_type:
+      - "aws_s3_bucket"
+      - "aws_s3_bucket_policy"
+    description: >
+      Phat hien S3 bucket thieu chinh sach tu choi cac yeu cau truy cap qua HTTP khong ma hoa
+      (aws:SecureTransport = false), tao nguy co nghe len du lieu tren duong truyen (data-in-transit).
+    check_logic: >
+      Voi moi 'aws_s3_bucket', rule FAIL neu khong co 'aws_s3_bucket_policy' chua statement
+      Effect == 'Deny', Principal == '*' (hoac {'AWS': '*'}), Action bao phu 's3:*', va
+      Condition Bool {'aws:SecureTransport': 'false'}.
+    remediation: >
+      Bo sung statement Deny vao 'aws_s3_bucket_policy' de chan moi yeu cau co dieu kien
+      Bool aws:SecureTransport = 'false' tren ARN bucket va 'arn:aws:s3:::<bucket>/*'.
+    reference:
+      course: "Chuong 6.1 (Slide 16): Ma hoa du lieu truyen di (data-in-transit)"
+      benchmark: "CIS AWS Foundations Benchmark v3.0 - 2.1.1"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "s3.get_bucket_policy"
+      notes: >
+        LocalStack Community Free luu va tra ve chinh xac JSON cua Bucket Policy qua
+        get_bucket_policy nen ca Static IaC va Live Drift check deu hoat dong day du.
+        Luu y: ban Free khong thuc thi chan HTTP thuc te o tang transport cua localhost:4566.
+
+  # =========================================================================
+  # DOMAIN 3: NETWORK / SECURITY GROUP (4 rules: NET-01 .. NET-04)
+  # =========================================================================
+  - id: "NET-01"
+    domain: "Network"
+    title: "Security Group exposes management ports SSH (22) or RDP (3389) to the Internet"
+    severity: "Critical"
+    resource_type:
+      - "aws_security_group"
+      - "aws_vpc_security_group_ingress_rule"
+    description: >
+      Phat hien Security Group cho phep ket noi den cong quan tri SSH (22) hoac RDP (3389)
+      tu moi dia chi Internet (0.0.0.0/0 hoac ::/0), mo rong be mat tan cong brute-force va
+      khai thac lo hong dich vu quan tri.
+    check_logic: >
+      Duyet tat ca ingress rules cua Security Group. Rule FAIL neu cidr_blocks chua '0.0.0.0/0'
+      hoac ipv6_cidr_blocks chua '::/0' VA (protocol == '-1' hoac khoang [from_port, to_port]
+      chua cong 22 hoac 3389).
+    remediation: >
+      Thu hep CIDR nguon cho cong 22/3389 ve dai IP quan tri noi bo/VPN co dinh (vi du: 10.0.0.0/8
+      hoac IP Bastion Host /32) hoac thay the bang AWS SSM Session Manager.
+    reference:
+      course: "Chuong 6.1 (Slide 14, 18): CSPM canh bao cong quan tri 22/3389 mo ra Internet"
+      benchmark: "CIS AWS Foundations Benchmark v3.0 - 5.2, 5.3"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "ec2.describe_security_groups"
+      notes: "Ho tro day du tren LocalStack Community Free."
+
+  - id: "NET-02"
+    domain: "Network"
+    title: "Security Group exposes database ports or all ports (-1) to the Internet"
+    severity: "Critical"
+    resource_type:
+      - "aws_security_group"
+      - "aws_vpc_security_group_ingress_rule"
+    description: >
+      Phat hien Security Group mo truc tiep cac cong co so du lieu nhay cam (MySQL 3306,
+      PostgreSQL 5432, MSSQL 1433, Redis 6379, MongoDB 27017) hoac mo toan bo giao thuc/cong
+      (protocol = '-1' hoac 0-65535) ra 0.0.0.0/0 hoac ::/0.
+    check_logic: >
+      Duyet tat ca ingress rules. Rule FAIL neu cidr_blocks chua '0.0.0.0/0' hoac ipv6_cidr_blocks
+      chua '::/0' VA (protocol == '-1', hoac from_port == 0 va to_port == 65535, hoac khoang
+      [from_port, to_port] giao voi tap cong DB {1433, 3306, 5432, 6379, 27017}).
+    remediation: >
+      Co lap tang co so du lieu trong private subnet; Security Group cua DB chi cho phep ingress
+      tu Security Group cua tang ung dung (app-sg) tren dung cong DB can thiet.
+    reference:
+      course: "Chuong 6.1 (Slide 14-15): Phan doan mang ao & chong phoi nhiem tai nguyen"
+      benchmark: "AWS Security Hub EC2.19 / CIS AWS Networking Baseline"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "ec2.describe_security_groups"
+      notes: "Ho tro day du tren LocalStack Community Free."
+
+  - id: "NET-03"
+    domain: "Network"
+    title: "Security Group allows unrestricted outbound (egress) traffic to 0.0.0.0/0"
+    severity: "Medium"
+    resource_type:
+      - "aws_security_group"
+      - "aws_vpc_security_group_egress_rule"
+    description: >
+      Phat hien Security Group cho phep moi luu luong di ra (egress) tren tat ca cong/giao thuc
+      (protocol = '-1') toi 0.0.0.0/0 hoac ::/0, tao dieu kien cho ma doc ket noi C2 hoac ro ri du lieu.
+    check_logic: >
+      Duyet tat ca egress rules cua cac Security Group nghiep vu (khong phai default SG da khoa).
+      Rule FAIL neu ton tai egress rule co protocol == '-1' (hoac toan dai 0-65535) toi '0.0.0.0/0'
+      hoac '::/0'.
+    remediation: >
+      Ap dung nguyen tac tu choi mac dinh cho egress: chi cho phep luu luong di ra toi dai mang
+      VPC noi bo hoac cong dich vu cu the can thiet (vi du: TCP 443 HTTPS, UDP/TCP 53 DNS).
+    reference:
+      course: "Chuong 6.1 (Slide 15): Han che luu luong mang & giam be mat ro ri"
+      benchmark: "NIST SP 800-210 / Defense-in-Depth Network Controls"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "ec2.describe_security_groups"
+      notes: "Ho tro day du tren LocalStack Community Free (kiem tra truong IpPermissionsEgress)."
+
+  - id: "NET-04"
+    domain: "Network"
+    title: "VPC default Security Group retains open ingress or egress rules"
+    severity: "Medium"
+    resource_type:
+      - "aws_default_security_group"
+      - "aws_vpc"
+    description: >
+      Kiem tra Security Group mac dinh ('default') cua VPC da duoc xoa sach tat ca luat ingress
+      va egress de tuan thu nguyen tac mac dinh an toan (default deny) hay chua.
+    check_logic: >
+      (1) Static IaC: Moi 'aws_vpc' phai co tai nguyen 'aws_default_security_group' tuong ung voi
+      danh sach ingress rong va egress rong.
+      (2) Live Drift: Voi moi Security Group co GroupName == 'default', rule FAIL neu
+      len(IpPermissions) > 0 hoac len(IpPermissionsEgress) > 0.
+    remediation: >
+      Khai bao 'aws_default_security_group' cho moi VPC va de trong ca block ingress lan egress;
+      su dung Security Group tu dinh nghia rieng cho tung nhom workload.
+    reference:
+      course: "Chuong 6.1 (Slide 14-15): Mac dinh an toan (Default Deny) & co lap tai nguyen"
+      benchmark: "CIS AWS Foundations Benchmark v3.0 - 5.4"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "ec2.describe_security_groups(Filters=[{'Name': 'group-name', 'Values': ['default']}])"
+      notes: "Ho tro day du tren LocalStack Community Free."
+
+  # =========================================================================
+  # DOMAIN 4: LOGGING & MONITORING (4 rules: LOG-01 .. LOG-04)
+  # =========================================================================
+  - id: "LOG-01"
+    domain: "Logging"
+    title: "S3 data bucket does not enable Server Access Logging to a dedicated log bucket"
+    severity: "High"
+    resource_type:
+      - "aws_s3_bucket"
+      - "aws_s3_bucket_logging"
+    description: >
+      Phat hien S3 bucket luu tru du lieu chua bat Server Access Logging de ghi nhan lich su truy
+      cap (ai doc/ghi/xoa object, thoi diem, IP nguon) va day ve bucket luu tru nhat ky rieng biet.
+    check_logic: >
+      Voi moi 'aws_s3_bucket' khong gan nhan Role='log-archive' (khong phai chinh bucket chua log),
+      rule FAIL neu khong co 'aws_s3_bucket_logging' lien ket voi target_bucket khac rong va khac
+      chinh bucket nguon.
+    remediation: >
+      Tao bucket luu tru nhat ky rieng (gan tag Role='log-archive', tat public access, bat ma hoa)
+      va gan 'aws_s3_bucket_logging' cho tat ca bucket du lieu tro ve target_bucket nay.
+    reference:
+      course: "Chuong 6.1 (Slide 19, 67, 70): Ghi nhat ky truy cap & tach biet vung luu tru log"
+      benchmark: "CIS AWS Foundations Benchmark v3.0 - 3.6 / AWS Security Hub S3.9"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "s3.list_buckets"
+        - "s3.get_bucket_tagging"
+        - "s3.get_bucket_logging"
+      notes: >
+        LocalStack Community Free luu va tra ve chinh xac cau hinh LoggingEnabled qua
+        get_bucket_logging de kiem tra drift; tuy nhien co che tu dong xuat tep log nen khi truy
+        cap object la mock han che o ban Free.
+
+  - id: "LOG-02"
+    domain: "Logging"
+    title: "CloudWatch Log Group does not set a minimum retention period (>= 90 days)"
+    severity: "Low"
+    resource_type:
+      - "aws_cloudwatch_log_group"
+    description: >
+      Phat hien CloudWatch Log Group khong dat thoi gian luu giu nhat ky (retention_in_days bi bo
+      trong) hoac dat qua ngan (< 90 ngay), anh huong den kha nang truy vet va dieu tra su co.
+    check_logic: >
+      Rule FAIL neu khong ton tai 'aws_cloudwatch_log_group' nao trong ha tang, hoac ton tai
+      Log Group co retention_in_days la null/0 hoac < 90.
+    remediation: >
+      Thiet lap thuoc tinh retention_in_days >= 90 (vi du: 90 hoac 365 ngay) cho tat ca
+      'aws_cloudwatch_log_group' de dam bao luu tru bang chung kiem toan theo chinh sach.
+    reference:
+      course: "Chuong 6.1 (Slide 19, 23): Bao toan bang chung nhat ky phuc vu dieu tra su co"
+      benchmark: "AWS Security Hub CloudWatch / CIS AWS Logging Best Practices"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "logs.describe_log_groups"
+      notes: "Ho tro day du tren LocalStack Community Free (tra ve truong retentionInDays)."
+
+  - id: "LOG-03"
+    domain: "Logging"
+    title: "CloudWatch Log Group is not encrypted with a KMS key (with rotation enabled)"
+    severity: "High"
+    resource_type:
+      - "aws_cloudwatch_log_group"
+      - "aws_kms_key"
+    description: >
+      Phat hien CloudWatch Log Group chua duoc ma hoa bang Customer Managed KMS Key hoac KMS Key
+      su dung de ma hoa nhat ky chua bat tu dong luan chuyen khoa dinh ky (key rotation).
+    check_logic: >
+      Voi moi 'aws_cloudwatch_log_group', rule FAIL neu kms_key_id bi trong/null, HOAC 'aws_kms_key'
+      duoc tham chieu khong dat enable_key_rotation == true.
+    remediation: >
+      Tao 'aws_kms_key' co enable_key_rotation = true (kem key policy cho phep logs service) va
+      gan ARN khoa nay vao thuoc tinh kms_key_id cua 'aws_cloudwatch_log_group'.
+    reference:
+      course: "Chuong 6.1 (Slide 16, 19): Ma hoa du lieu/nhat ky luu tru & luan chuyen khoa dinh ky"
+      benchmark: "CIS AWS Foundations Benchmark v3.0 - 3.7 (KMS Rotation) / AWS Security Hub CloudWatch.16"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "logs.describe_log_groups"
+        - "kms.get_key_rotation_status"
+      notes: "Ca CloudWatch Logs va KMS deu duoc ho tro day du tren LocalStack Community Free."
+
+  - id: "LOG-04"
+    domain: "Logging"
+    title: "Missing CloudWatch security metric filter and alarm for critical IAM/SG changes"
+    severity: "High"
+    resource_type:
+      - "aws_cloudwatch_log_metric_filter"
+      - "aws_cloudwatch_metric_alarm"
+      - "aws_sns_topic"
+    description: >
+      Phat hien ha tang thieu bo loc chi so (Metric Filter) va canh bao tu dong (CloudWatch Alarm
+      lien ket SNS Topic) de phat hien kip thoi cac thay doi bat thuong doi voi chinh sach IAM,
+      S3 Bucket Policy hoac Security Group.
+    check_logic: >
+      Rule FAIL neu khong co it nhat mot 'aws_cloudwatch_log_metric_filter' co pattern theo doi
+      su kien an ninh (vi du: IAMPolicyChange / PutBucketPolicy / AuthorizeSecurityGroupIngress /
+      UnauthorizedOperation) duoc ket noi voi mot 'aws_cloudwatch_metric_alarm' co
+      actions_enabled == true va alarm_actions khong rong.
+    remediation: >
+      Tao 'aws_cloudwatch_log_metric_filter' gan voi Log Group kiem toan, tao 'aws_sns_topic'
+      nhan canh bao va cau hinh 'aws_cloudwatch_metric_alarm' voi actions_enabled = true.
+    reference:
+      course: "Chuong 6.1 (Slide 18-19): Giam sat tap trung & canh bao tuc thoi thay doi chinh sach"
+      benchmark: "CIS AWS Foundations Benchmark v3.0 - 4.1, 4.4, 4.10"
+    localstack_support:
+      static_iac: true
+      live_drift: true
+      boto3_apis:
+        - "logs.describe_metric_filters"
+        - "cloudwatch.describe_alarms"
+        - "sns.list_topics"
+      notes: >
+        Ho tro day du tren LocalStack Community Free (su dung filter pattern co ban).
+        Luu y kien truc: Du an chon CloudWatch Logs + Metric Filter/Alarm + S3 Access Logging + KMS
+        thay vi AWS CloudTrail (chi co o ban LocalStack Pro) va VPC Flow Logs (mock han che) de
+        dam bao 100% kich ban deploy va drift check chay that duoc tren LocalStack Free.
