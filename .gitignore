@@ -1,0 +1,10 @@
+.env
+.venv/
+.venv-checkov/
+__pycache__/
+.pytest_cache/
+.terraform/
+*.tfstate*
+*.tfplan
+*.docx
+*.pptx
